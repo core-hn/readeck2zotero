@@ -1,4 +1,4 @@
-/* Readeck2Zotero v0.2.4 */
+/* Readeck2Zotero v0.2.6 */
 
 var PREF_URL   = "extensions.readeck-import.serverUrl";
 var PREF_TOKEN = "extensions.readeck-import.apiToken";
@@ -76,10 +76,14 @@ function addToWindow(win) {
   }
 
   // Bouton logo dans la toolbar Zotero
-  var toolbar = doc.getElementById("zotero-toolbar");
+  // Zotero 7+ : la barre d'outils des items ; "zotero-toolbar" n'existait que sur Zotero 6
+  var toolbar = doc.getElementById("zotero-items-toolbar")
+             || doc.getElementById("zotero-toolbar");
   if (toolbar && !doc.getElementById(TOOLS_ID + "-btn")) {
     var btn = doc.createXULElement("toolbarbutton");
     btn.id = TOOLS_ID + "-btn";
+    btn.setAttribute("class", "zotero-tb-button");
+    btn.setAttribute("tabindex", "-1");
     btn.setAttribute("tooltiptext", "Importer annotations Readeck");
     btn.setAttribute("style",
       "margin:2px 4px;padding:2px;width:24px;height:24px;" +
@@ -91,7 +95,10 @@ function addToWindow(win) {
         Services.prompt.alert(win, "Readeck2Zotero", "Erreur : " + e.message);
       });
     });
-    toolbar.appendChild(btn);
+    // Avant le spacer : le bouton reste groupé avec les boutons natifs, à gauche de la recherche
+    var spacer = toolbar.querySelector("spacer");
+    if (spacer) toolbar.insertBefore(btn, spacer);
+    else toolbar.appendChild(btn);
   }
 
   // Clic-droit sur item (gardé pour commodité)
