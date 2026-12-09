@@ -1,7 +1,7 @@
 # Readeck2Zotero
 
 [![Zotero](https://img.shields.io/badge/Zotero-10.0.6-red)](#compatibility)
-[![Readeck](https://img.shields.io/badge/Readeck-0.22.2-blue)](#compatibility)
+[![Readeck](https://img.shields.io/badge/Readeck-0.23.6-blue)](#compatibility)
 [![Release](https://img.shields.io/github/v/release/core-hn/readeck2zotero?display_name=tag)](../../releases)
 [![License](https://img.shields.io/github/license/core-hn/Readeck2Zotero)](./LICENSE)
 
@@ -10,6 +10,7 @@ Import highlights and annotations from **Readeck** into **Zotero**.
 ## Features
 
 - Import annotations from Readeck directly from a Zotero item
+- Import the bookmark's reading note (Readeck ≥ 0.23) at the top of the Zotero note
 - Simple setup with:
   - Readeck server URL
   - Readeck API token
@@ -22,7 +23,7 @@ Import highlights and annotations from **Readeck** into **Zotero**.
 Tested with:
 
 - **Zotero 10.0.6**
-- **Readeck 0.22.2**
+- **Readeck 0.23.6**
 
 ## Installation
 

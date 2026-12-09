@@ -205,7 +205,22 @@ async function importAnnotations(win) {
     await zoteroItem.saveTx();
   }
 
-  // ── Étape 2 : récupérer les annotations ───────────────────────────────────
+  // ── Étape 2 : récupérer la note du bookmark (Readeck ≥ 0.23) ──────────────
+  // Non bloquant : un serveur plus ancien ne renvoie pas de champ « note ».
+  var bookmarkNote = "";
+  try {
+    var bookmark = await xhrGetJson(
+      serverUrl + "/api/bookmarks/" + bookmarkId + "?_=" + Date.now(),
+      apiToken
+    );
+    if (bookmark && typeof bookmark.note === "string") {
+      bookmarkNote = bookmark.note.trim();
+    }
+  } catch(e) {
+    Zotero.logError(e);
+  }
+
+  // ── Étape 3 : récupérer les annotations ───────────────────────────────────
   var annotations;
   try {
     var raw = await xhrGetJson(
@@ -218,8 +233,8 @@ async function importAnnotations(win) {
     return;
   }
 
-  if (!annotations.length) {
-    zalert(win, "Aucune annotation trouvée pour ce bookmark (" + bookmarkId + ").");
+  if (!annotations.length && !bookmarkNote) {
+    zalert(win, "Aucune annotation ni note trouvée pour ce bookmark (" + bookmarkId + ").");
     return;
   }
 
@@ -235,15 +250,17 @@ async function importAnnotations(win) {
   var note = new Zotero.Item("note");
   note.libraryID = zoteroItem.libraryID;
   note.parentID  = zoteroItem.id;
-  note.setNote(buildNote(annotations, itemTitle, readeckUrl));
+  note.setNote(buildNote(annotations, itemTitle, readeckUrl, bookmarkNote));
   await note.saveTx();
 
-  zalert(win, annotations.length + " annotation(s) importée(s) depuis Readeck.");
+  zalert(win, annotations.length + " annotation(s)" +
+    (bookmarkNote ? " et la note de lecture" : "") +
+    " importée(s) depuis Readeck.");
 }
 
 // ── Note (format B — prise de notes académique) ───────────────────────────────
 
-function buildNote(annotations, itemTitle, readeckUrl) {
+function buildNote(annotations, itemTitle, readeckUrl, bookmarkNote) {
   var today = new Date().toLocaleDateString("fr-FR");
   var parts = [];
 
@@ -255,6 +272,17 @@ function buildNote(annotations, itemTitle, readeckUrl) {
     '</p>'
   );
   parts.push('<hr/>');
+
+  // Note de lecture globale du bookmark (texte brut côté Readeck)
+  if (bookmarkNote) {
+    parts.push('<h3>Note de lecture</h3>');
+    var paras = bookmarkNote.split(/\r?\n\s*\r?\n/);
+    for (var p = 0; p < paras.length; p++) {
+      if (!paras[p].trim()) continue;
+      parts.push('<p>' + esc(paras[p].trim()).replace(/\r?\n/g, '<br/>') + '</p>');
+    }
+    if (annotations.length) parts.push('<hr/>');
+  }
 
   for (var i = 0; i < annotations.length; i++) {
     var ann  = annotations[i];
