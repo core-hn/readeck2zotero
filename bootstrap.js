@@ -1,4 +1,4 @@
-/* Readeck2Zotero v0.2.6 */
+/* Readeck2Zotero v0.3.0 */
 
 var PREF_URL   = "extensions.readeck-import.serverUrl";
 var PREF_TOKEN = "extensions.readeck-import.apiToken";
@@ -7,10 +7,18 @@ var TOOLS_ID   = "readeck-import-tools";
 var CTX_ID     = "readeck-import-ctx";
 var CTX_SEP_ID = "readeck-import-ctx-sep";
 
+// Chargés dans le même scope que ce fichier
+var PLUGIN_FILES = ["match.js", "note.js", "scan.js"];
+
 // ── Lifecycle ─────────────────────────────────────────────────────────────────
 
 async function startup({ id, version, rootURI }, reason) {
   await Zotero.initializationPromise;
+
+  // Sans cache : sinon Zotero peut garder le code de la version précédente après une mise à jour
+  PLUGIN_FILES.forEach(function(file) {
+    Services.scriptloader.loadSubScriptWithOptions(rootURI + file, { ignoreCache: true });
+  });
 
   for (let win of Services.wm.getEnumerator("navigator:browser")) {
     addToWindow(win);
@@ -20,6 +28,7 @@ async function startup({ id, version, rootURI }, reason) {
 
 function shutdown({ id, version, rootURI }, reason) {
   Services.wm.removeListener(winListener);
+  closeScanWindow();
   for (let win of Services.wm.getEnumerator("navigator:browser")) {
     removeFromWindow(win);
   }
@@ -68,6 +77,12 @@ function addToWindow(win) {
     });
     toolsPopup.appendChild(mi);
 
+    var miScan = doc.createXULElement("menuitem");
+    miScan.id = TOOLS_ID + "-scan";
+    miScan.setAttribute("label", "Scanner la biblioth\u00e8que avec Readeck\u2026");
+    miScan.addEventListener("command", function() { openScanWindow(win); });
+    toolsPopup.appendChild(miScan);
+
     var miCfg = doc.createXULElement("menuitem");
     miCfg.id = TOOLS_ID + "-cfg";
     miCfg.setAttribute("label", "Configurer Readeck\u2026");
@@ -84,13 +99,14 @@ function addToWindow(win) {
     btn.id = TOOLS_ID + "-btn";
     btn.setAttribute("class", "zotero-tb-button");
     btn.setAttribute("tabindex", "-1");
-    btn.setAttribute("tooltiptext", "Importer annotations Readeck");
+    btn.setAttribute("tooltiptext", "Readeck : importer les annotations de l'item s\u00e9lectionn\u00e9, ou scanner la biblioth\u00e8que si rien n'est s\u00e9lectionn\u00e9");
     btn.setAttribute("style",
       "margin:2px 4px;padding:2px;width:24px;height:24px;" +
       "list-style-image:url(\"data:image/svg+xml," + encodeURIComponent(READECK_SVG) + "\");" +
       "-moz-appearance:none;border:none;background:transparent;cursor:pointer;"
     );
     btn.addEventListener("command", function() {
+      if (!win.ZoteroPane.getSelectedItems().length) { openScanWindow(win); return; }
       importAnnotations(win).catch(function(e) {
         Services.prompt.alert(win, "Readeck2Zotero", "Erreur : " + e.message);
       });
@@ -122,7 +138,7 @@ function addToWindow(win) {
 
 function removeFromWindow(win) {
   var doc = win.document;
-  [TOOLS_ID, TOOLS_ID + "-sep", TOOLS_ID + "-cfg", TOOLS_ID + "-btn", CTX_ID, CTX_SEP_ID].forEach(function(id) {
+  [TOOLS_ID, TOOLS_ID + "-sep", TOOLS_ID + "-scan", TOOLS_ID + "-cfg", TOOLS_ID + "-btn", CTX_ID, CTX_SEP_ID].forEach(function(id) {
     var el = doc.getElementById(id);
     if (el) el.remove();
   });
@@ -130,44 +146,215 @@ function removeFromWindow(win) {
 
 // ── HTTP ──────────────────────────────────────────────────────────────────────
 
-function xhrGetJson(url, token) {
+async function xhrGetJson(url, token) {
+  return (await xhrGet(url, token)).data;
+}
+
+// Retourne { data, total } ; total vient de l'en-tête Total-Count des listes paginées
+function xhrGet(url, token) {
+  return xhrSend("GET", url, token);
+}
+
+function xhrSend(method, url, token, body) {
   return new Promise(function(resolve, reject) {
     var xhr = new XMLHttpRequest();
-    xhr.open("GET", url, true);
+    xhr.open(method, url, true);
     xhr.setRequestHeader("Authorization", "Bearer " + token);
     xhr.setRequestHeader("Accept", "application/json");
+    if (body) xhr.setRequestHeader("Content-Type", "application/json");
     xhr.setRequestHeader("If-None-Match", "");
     xhr.setRequestHeader("If-Modified-Since", "Thu, 01 Jan 1970 00:00:00 GMT");
     xhr.setRequestHeader("Cache-Control", "no-cache");
     xhr.setRequestHeader("Pragma", "no-cache");
     xhr.onload = function() {
       if (xhr.status >= 200 && xhr.status < 300) {
-        try { resolve(JSON.parse(xhr.responseText)); }
-        catch(e) { reject(new Error("JSON invalide : " + xhr.responseText.slice(0, 120))); }
+        var data;
+        try { data = xhr.responseText || method === "GET" ? JSON.parse(xhr.responseText) : null; }
+        catch(e) { reject(new Error("JSON invalide : " + xhr.responseText.slice(0, 120))); return; }
+        var total = parseInt(xhr.getResponseHeader("Total-Count"), 10);
+        resolve({ data: data, total: isNaN(total) ? null : total });
       } else {
         reject(new Error("HTTP " + xhr.status + " — " + xhr.responseText.slice(0, 120)));
       }
     };
     xhr.onerror = function() { reject(new Error("Erreur réseau")); };
-    xhr.send();
+    xhr.timeout = 60000;
+    xhr.ontimeout = function() { reject(new Error("Le serveur Readeck ne répond pas")); };
+    xhr.send(body ? JSON.stringify(body) : null);
   });
 }
 
-// ── Logique principale ────────────────────────────────────────────────────────
+// ── Client Readeck ────────────────────────────────────────────────────────────
 
-async function importAnnotations(win) {
-  var serverUrl = Zotero.Prefs.get(PREF_URL, true) || "";
-  var apiToken  = Zotero.Prefs.get(PREF_TOKEN, true) || "";
+/** Retourne { serverUrl, apiToken }, en proposant la configuration si elle manque ; sinon null. */
+function getConnection(win) {
+  function read() {
+    return {
+      serverUrl: (Zotero.Prefs.get(PREF_URL, true) || "").replace(/\/$/, ""),
+      apiToken:  Zotero.Prefs.get(PREF_TOKEN, true) || ""
+    };
+  }
+  var conn = read();
+  if (!conn.serverUrl || !conn.apiToken) {
+    if (!openConfigDialog(win)) return null;
+    conn = read();
+  }
+  return conn.serverUrl && conn.apiToken ? conn : null;
+}
 
-  if (!serverUrl || !apiToken) {
-    var configured = openConfigDialog(win);
-    if (!configured) return;
-    serverUrl = Zotero.Prefs.get(PREF_URL, true) || "";
-    apiToken  = Zotero.Prefs.get(PREF_TOKEN, true) || "";
-    if (!serverUrl || !apiToken) return;
+/** Tous les bookmarks, page par page. onPage(reçus, total|null) peut lever une exception pour interrompre. */
+async function fetchAllBookmarks(conn, onPage) {
+  var byId = new Map(), offset = 0, total = null;
+  while (true) {
+    var page = await xhrGet(
+      conn.serverUrl + "/api/bookmarks?limit=100&offset=" + offset + "&_=" + Date.now(),
+      conn.apiToken
+    );
+    var list = Array.isArray(page.data) ? page.data : (page.data.items || page.data.bookmarks || []);
+    if (page.total !== null) total = page.total;
+    var before = byId.size;
+    list.forEach(function(b) { if (b && b.id) byId.set(b.id, b); });
+    offset += list.length;
+    onPage(byId.size, total);
+    // Une page sans nouveauté évite de boucler si le serveur ignore « offset »
+    if (!list.length || byId.size === before || (total !== null && offset >= total)) break;
+  }
+  return { bookmarks: Array.from(byId.values()), total: total };
+}
+
+/** Étiquettes existantes dans Readeck, les plus utilisées d'abord. */
+async function fetchLabels(conn) {
+  var raw = await xhrGetJson(conn.serverUrl + "/api/bookmarks/labels?_=" + Date.now(), conn.apiToken);
+  return (Array.isArray(raw) ? raw : (raw.items || []))
+    .map(function(l) { return typeof l === "string" ? { name: l, count: 0 } : { name: l.name, count: l.count || 0 }; })
+    .filter(function(l) { return l.name; });
+}
+
+/**
+ * Ajoute (add) ou retire une étiquette d'un bookmark, sans toucher aux autres.
+ * Relit ensuite le bookmark : c'est l'état réel du serveur qui fait foi. Retourne ses étiquettes.
+ */
+async function setBookmarkLabel(conn, bookmarkId, label, add) {
+  var url = conn.serverUrl + "/api/bookmarks/" + bookmarkId;
+  try {
+    await xhrSend("PATCH", url, conn.apiToken, add ? { add_labels: [label] } : { remove_labels: [label] });
+  } catch(e) {
+    if (/^HTTP 40[13]/.test(e.message)) {
+      throw new Error("Readeck refuse la modification : le token API doit autoriser l'écriture des bookmarks (" + e.message + ")");
+    }
+    throw e;
+  }
+  var bookmark = await xhrGetJson(url + "?_=" + Date.now(), conn.apiToken);
+  var labels = bookmark && Array.isArray(bookmark.labels) ? bookmark.labels : [];
+  if (labels.includes(label) !== add) throw new Error("Readeck n'a pas enregistré le changement de tag.");
+  return labels;
+}
+
+async function fetchAnnotations(conn, bookmarkId) {
+  var raw = await xhrGetJson(
+    conn.serverUrl + "/api/bookmarks/" + bookmarkId + "/annotations?_=" + Date.now(), conn.apiToken);
+  return Array.isArray(raw) ? raw : (raw.results || raw.annotations || raw.items || []);
+}
+
+/** Annotations triées et note de lecture d'un bookmark ; bookmark : sa fiche détaillée, ou null. */
+async function fetchBookmarkContent(conn, bookmarkId) {
+  // Non bloquant : un serveur antérieur à la 0.23 ne renvoie pas de champ « note »
+  var bookmarkNote = "", bookmark = null;
+  try {
+    bookmark = await xhrGetJson(conn.serverUrl + "/api/bookmarks/" + bookmarkId + "?_=" + Date.now(), conn.apiToken);
+    if (bookmark && typeof bookmark.note === "string") bookmarkNote = bookmark.note.trim();
+  } catch(e) {
+    Zotero.logError(e);
   }
 
-  serverUrl = serverUrl.replace(/\/$/, "");
+  var annotations = await fetchAnnotations(conn, bookmarkId);
+  return { annotations: sortAnnotations(annotations), bookmarkNote: bookmarkNote, bookmark: bookmark };
+}
+
+// ── Import dans un item ───────────────────────────────────────────────────────
+
+/**
+ * Cherche la note déjà importée pour ce bookmark et calcule ce qu'il faudrait y changer.
+ * Retourne { note, update, noteCount } ; note et update valent null si tout est à créer.
+ */
+async function planImport(item, bookmarkId, content, replaceDiffering) {
+  var notes = Zotero.Items.get(item.getNotes());
+  await Zotero.Items.loadDataTypes(notes, ["note"]);
+  notes = notes.filter(function(n) { return noteRefersToBookmark(n.getNote(), bookmarkId); });
+
+  // Les versions précédentes créaient une note à chaque import : on retient la plus complète,
+  // puis la plus récente
+  var plan = { note: null, update: null, noteCount: notes.length };
+  notes.forEach(function(n) {
+    var update = updateNote(n.getNote(), content.annotations, content.bookmarkNote, replaceDiffering);
+    if (!plan.note || update.matched > plan.update.matched ||
+        (update.matched === plan.update.matched && n.dateModified > plan.note.dateModified)) {
+      plan.note = n;
+      plan.update = update;
+    }
+  });
+  return plan;
+}
+
+/** Écrit le plan. Retourne de quoi l'annuler (voir undoImport). */
+async function applyImport(item, bookmarkId, content, plan, conn) {
+  var record = { itemID: item.id };
+
+  if (getReadeckIdFromExtra(item) !== bookmarkId) {
+    record.extraBefore = item.getField("extra") || "";
+    setReadeckIdInExtra(item, bookmarkId);
+    record.extraAfter = item.getField("extra") || "";
+    await item.saveTx();
+  }
+
+  if (!plan.note) {
+    var note = new Zotero.Item("note");
+    note.libraryID = item.libraryID;
+    note.parentID  = item.id;
+    note.setNote(buildNote(
+      content.annotations,
+      item.getField("title") || "Sans titre",
+      conn.serverUrl + "/bookmarks/" + bookmarkId,
+      content.bookmarkNote
+    ));
+    await note.saveTx();
+    record.noteID = note.id;
+    record.noteAfter = note.getNote();
+  } else if (plan.update.changed) {
+    record.noteID = plan.note.id;
+    record.noteBefore = plan.note.getNote();
+    plan.note.setNote(plan.update.html);
+    record.noteAfter = plan.note.getNote();
+    await plan.note.saveTx();
+  }
+  return record;
+}
+
+/** Annule un import. Retourne false si la note a été modifiée depuis : elle est alors laissée telle quelle. */
+async function undoImport(record) {
+  if (record.noteID) {
+    var note = await Zotero.Items.getAsync(record.noteID);
+    if (note && !note.deleted) {
+      await note.loadDataType("note");
+      if (note.getNote() !== record.noteAfter) return false;
+      if (record.noteBefore === undefined) note.deleted = true;
+      else note.setNote(record.noteBefore);
+      await note.saveTx();
+    }
+  }
+  if (record.extraAfter !== undefined) {
+    var item = await Zotero.Items.getAsync(record.itemID);
+    if (item && (item.getField("extra") || "") === record.extraAfter) {
+      item.setField("extra", record.extraBefore);
+      await item.saveTx();
+    }
+  }
+  return true;
+}
+
+async function importAnnotations(win) {
+  var conn = getConnection(win);
+  if (!conn) return;
 
   var zoteroItem = Zotero.getActiveZoteroPane().getSelectedItems()[0];
   if (!zoteroItem || !zoteroItem.isRegularItem()) {
@@ -183,8 +370,8 @@ async function importAnnotations(win) {
     if (title) {
       try {
         var searchData = await xhrGetJson(
-          serverUrl + "/api/bookmarks?title=" + encodeURIComponent(title) + "&_=" + Date.now(),
-          apiToken
+          conn.serverUrl + "/api/bookmarks?title=" + encodeURIComponent(title) + "&_=" + Date.now(),
+          conn.apiToken
         );
         var hits = Array.isArray(searchData) ? searchData : (searchData.items || searchData.bookmarks || []);
         if (hits.length > 0) bookmarkId = hits[0].id;
@@ -205,127 +392,52 @@ async function importAnnotations(win) {
     await zoteroItem.saveTx();
   }
 
-  // ── Étape 2 : récupérer la note du bookmark (Readeck ≥ 0.23) ──────────────
-  // Non bloquant : un serveur plus ancien ne renvoie pas de champ « note ».
-  var bookmarkNote = "";
+  // ── Étape 2 : récupérer la note de lecture et les annotations ─────────────
+  var content;
   try {
-    var bookmark = await xhrGetJson(
-      serverUrl + "/api/bookmarks/" + bookmarkId + "?_=" + Date.now(),
-      apiToken
-    );
-    if (bookmark && typeof bookmark.note === "string") {
-      bookmarkNote = bookmark.note.trim();
-    }
-  } catch(e) {
-    Zotero.logError(e);
-  }
-
-  // ── Étape 3 : récupérer les annotations ───────────────────────────────────
-  var annotations;
-  try {
-    var raw = await xhrGetJson(
-      serverUrl + "/api/bookmarks/" + bookmarkId + "/annotations?_=" + Date.now(),
-      apiToken
-    );
-    annotations = Array.isArray(raw) ? raw : (raw.results || raw.annotations || raw.items || []);
+    content = await fetchBookmarkContent(conn, bookmarkId);
   } catch(e) {
     zalert(win, "Erreur lors de la récupération des annotations :\n" + e.message);
     return;
   }
 
-  if (!annotations.length && !bookmarkNote) {
+  if (!content.annotations.length && !content.bookmarkNote) {
     zalert(win, "Aucune annotation ni note trouvée pour ce bookmark (" + bookmarkId + ").");
     return;
   }
 
-  annotations.sort(function(a, b) {
-    var ra = selectorRank(a.start_selector) * 1000000 + (a.start_offset || 0);
-    var rb = selectorRank(b.start_selector) * 1000000 + (b.start_offset || 0);
-    return ra - rb;
-  });
+  // ── Étape 3 : créer la note, ou actualiser celle qui existe ───────────────
+  var plan = await planImport(zoteroItem, bookmarkId, content, false);
 
-  var itemTitle = zoteroItem.getField("title") || "Sans titre";
-  var readeckUrl = serverUrl + "/bookmarks/" + bookmarkId;
+  if (plan.note && plan.update.differing.length) {
+    var replace = Services.prompt.confirm(win, "Readeck2Zotero",
+      plan.update.differing.length + " passage(s) de la note Zotero diffèrent de Readeck :\n\n" +
+      plan.update.differing.slice(0, 5).map(function(d) {
+        return "• " + d.what + "\n   Zotero : " + incipit(d.before, 90) + "\n   Readeck : " + incipit(d.after, 90);
+      }).join("\n") +
+      "\n\nLes remplacer par la version de Readeck ?\n(Annuler les conserve ; les ajouts sont importés dans tous les cas.)");
+    if (replace) plan = await planImport(zoteroItem, bookmarkId, content, true);
+  }
 
-  var note = new Zotero.Item("note");
-  note.libraryID = zoteroItem.libraryID;
-  note.parentID  = zoteroItem.id;
-  note.setNote(buildNote(annotations, itemTitle, readeckUrl, bookmarkNote));
-  await note.saveTx();
+  await applyImport(zoteroItem, bookmarkId, content, plan, conn);
 
-  zalert(win, annotations.length + " annotation(s)" +
-    (bookmarkNote ? " et la note de lecture" : "") +
-    " importée(s) depuis Readeck.");
+  if (!plan.note) {
+    zalert(win, content.annotations.length + " annotation(s)" +
+      (content.bookmarkNote ? " et la note de lecture" : "") +
+      " importée(s) depuis Readeck.");
+  } else if (plan.update.changed) {
+    zalert(win, "Note existante actualisée : " + describeUpdate(plan.update, replace) + ".");
+  } else {
+    zalert(win, "La note Zotero est déjà à jour.");
+  }
 }
 
-// ── Note (format B — prise de notes académique) ───────────────────────────────
-
-function buildNote(annotations, itemTitle, readeckUrl, bookmarkNote) {
-  var today = new Date().toLocaleDateString("fr-FR");
+function describeUpdate(update, replaced) {
   var parts = [];
-
-  parts.push('<h2>' + esc(itemTitle) + '</h2>');
-  parts.push(
-    '<p style="color:#666;font-size:0.9em;">' +
-    '<a href="' + readeckUrl + '">Lire sur Readeck</a>' +
-    ' &nbsp;&middot;&nbsp; Import\u00e9 le ' + today +
-    '</p>'
-  );
-  parts.push('<hr/>');
-
-  // Note de lecture globale du bookmark (texte brut côté Readeck)
-  if (bookmarkNote) {
-    parts.push('<h3>Note de lecture</h3>');
-    var paras = bookmarkNote.split(/\r?\n\s*\r?\n/);
-    for (var p = 0; p < paras.length; p++) {
-      if (!paras[p].trim()) continue;
-      parts.push('<p>' + esc(paras[p].trim()).replace(/\r?\n/g, '<br/>') + '</p>');
-    }
-    if (annotations.length) parts.push('<hr/>');
-  }
-
-  for (var i = 0; i < annotations.length; i++) {
-    var ann  = annotations[i];
-    var para = extractPara(ann.start_selector) || String(i + 1);
-    var color = ann.color || "yellow";
-    var dotColor    = colorToDot(color);
-    var borderColor = colorToBorder(color);
-
-    // Référence §chemin¶N ■ «incipit»
-    var inc = incipit(ann.text, 40);
-    parts.push(
-      '<p style="margin:0 0 5px;">' +
-      '<strong>[&sect;' + para + ']</strong>' +
-      ' <span style="color:' + dotColor + ';font-size:1em;" title="' + color + '">\u25a0</span>' +
-      (inc ? ' <em style="color:#888;font-weight:normal;">&laquo;' + esc(inc) + '&raquo;</em>' : '') +
-      '</p>'
-    );
-
-    // Citation
-    if (ann.text) {
-      parts.push(
-        '<blockquote style="' +
-        'margin:0 0 5px 0;padding:6px 12px;' +
-        'border-left:4px solid ' + borderColor + ';' +
-        'background:#fafafa;font-style:normal;' +
-        '">' + esc(ann.text) + '</blockquote>'
-      );
-    }
-
-    // Note manuscrite
-    if (ann.note) {
-      parts.push(
-        '<p style="margin:0 0 2px 4px;color:#444;font-style:italic;">' +
-        '\u2192 ' + esc(ann.note) + '</p>'
-      );
-    }
-
-    if (i < annotations.length - 1) {
-      parts.push('<hr style="border:none;border-top:1px solid #e0e0e0;margin:10px 0;"/>');
-    }
-  }
-
-  return parts.join('\n');
+  if (update.added.length) parts.push(update.added.length + " annotation(s) ajoutée(s)");
+  if (update.completed.length) parts.push(update.completed.length + " commentaire(s) ou note(s) complété(s)");
+  if (replaced && update.differing.length) parts.push(update.differing.length + " passage(s) remplacé(s)");
+  return parts.join(", ");
 }
 
 // ── SVG logo Readeck (inline pour le bouton toolbar) ─────────────────────────
@@ -378,56 +490,12 @@ function setReadeckIdInExtra(item, bookmarkId) {
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-function selectorRank(selector) {
-  if (!selector) return 0;
-  var rank = 0, re = /\[(\d+)\]/g, m;
-  while ((m = re.exec(selector)) !== null) rank = rank * 1000 + parseInt(m[1], 10);
-  return rank;
-}
-
-function extractPara(selector) {
-  if (!selector) return "";
-  // Chemin condensé : indices des sections + paragraphe ex: 3.2¶2
-  var sections = [];
-  var re = /section\[(\d+)\]/g, m;
-  while ((m = re.exec(selector)) !== null) sections.push(m[1]);
-  var para = selector.match(/p\[(\d+)\][^/]*$/);
-  var ref = sections.length ? sections.join(".") : "";
-  if (para) ref += (ref ? "\u00b6" : "") + para[1];
-  return ref || "";
-}
-
-function incipit(text, maxChars) {
-  if (!text) return "";
-  var t = text.trim();
-  if (t.length <= maxChars) return t;
-  // Coupe au dernier espace avant maxChars
-  var cut = t.lastIndexOf(" ", maxChars);
-  return t.slice(0, cut > 0 ? cut : maxChars) + "\u2026";
-}
-
-function colorToDot(color) {
-  return { yellow: "#F9A825", red: "#E53935", blue: "#1E88E5", green: "#43A047" }[color] || "#999";
-}
-
-function colorToBorder(color) {
-  return { yellow: "#FDD835", red: "#EF9A9A", blue: "#90CAF9", green: "#A5D6A7" }[color] || "#ddd";
-}
-
 function extractId(input) {
   input = input.trim();
   var m = input.match(/\/bookmarks\/([a-zA-Z0-9_-]+)/);
   if (m) return m[1];
   if (/^[a-zA-Z0-9_-]+$/.test(input)) return input;
   return null;
-}
-
-function esc(s) {
-  return String(s || "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
 }
 
 function zprompt(win, msg, def) {

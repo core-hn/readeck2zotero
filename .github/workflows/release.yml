@@ -33,7 +33,7 @@ jobs:
           fi
 
       - name: Construire le .xpi
-        run: zip -X -j readeck2zotero.xpi manifest.json bootstrap.js prefs.js prefs.xhtml readeck.svg
+        run: zip -X -j readeck2zotero.xpi manifest.json bootstrap.js match.js note.js scan.js prefs.js prefs.xhtml readeck.svg
 
       - name: Mettre à jour update.json
         run: |
