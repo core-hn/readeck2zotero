@@ -4,20 +4,20 @@
 // ── Construction (format B — prise de notes académique) ───────────────────────
 
 function buildNote(annotations, itemTitle, readeckUrl, bookmarkNote) {
-  var today = new Date().toLocaleDateString("fr-FR");
+  var today = new Date().toLocaleDateString(t("_dateTag"));
   var parts = [];
 
   parts.push('<h2>' + esc(itemTitle) + '</h2>');
   parts.push(
     '<p style="color:#666;font-size:0.9em;">' +
-    '<a href="' + esc(readeckUrl) + '">Lire sur Readeck</a>' +
-    ' &nbsp;&middot;&nbsp; Importé le ' + today +
+    '<a href="' + esc(readeckUrl) + '">' + esc(t("note.readOn")) + '</a>' +
+    ' &nbsp;&middot;&nbsp; ' + esc(t("note.importedOn", { date: today })) +
     '</p>'
   );
   parts.push('<hr/>');
 
   if (bookmarkNote) {
-    parts.push('<h3>Note de lecture</h3>');
+    parts.push('<h3>' + esc(t("note.readingNote")) + '</h3>');
     parts.push(readingNoteHtml(bookmarkNote));
     if (annotations.length) parts.push('<hr/>');
   }
@@ -149,7 +149,7 @@ function updateNote(html, annotations, bookmarkNote, replaceDiffering) {
     var block = found.get(ann);
     if (block) {
       if (block.quote && ann.text) {
-        reconcile("Citation", block.quote.textContent, ann.text, function() {
+        reconcile(t("note.quote"), block.quote.textContent, ann.text, function() {
           var fresh = make(quoteHtml(ann.text, ann.color || "yellow"))[0];
           block.quote.replaceWith(fresh);
           block.quote = fresh;
@@ -163,7 +163,7 @@ function updateNote(html, annotations, bookmarkNote, replaceDiffering) {
         var same = block.comments.some(function(c) { return squash(commentText(c)).includes(squash(ann.note)); });
         if (!same) {
           var old = block.comments[0];
-          reconcile("Commentaire", old ? commentText(old) : "", ann.note, function() {
+          reconcile(t("note.comment"), old ? commentText(old) : "", ann.note, function() {
             var fresh = make(commentHtml(ann.note))[0];
             if (old) old.replaceWith(fresh);
             else (block.quote || block.ref).after(fresh);
@@ -197,18 +197,21 @@ function updateNote(html, annotations, bookmarkNote, replaceDiffering) {
   // ── Note de lecture ──
   if (bookmarkNote) {
     var heading = Array.from(root.children).find(function(el) {
-      return /^h[1-6]$/.test(el.localName) && squash(el.textContent) === "Notedelecture";
+      // Titre reconnu dans toutes les langues : les notes déjà importées restent actualisables
+      return /^h[1-6]$/.test(el.localName) && allT("note.readingNote").some(function(s) {
+        return squash(s) === squash(el.textContent);
+      });
     });
     if (heading) {
       var body = [];
       for (var el = heading.nextElementSibling; el && !isBoundary(el); el = el.nextElementSibling) body.push(el);
-      reconcile("Note de lecture", body.map(blockText).join("\n\n"), bookmarkNote, function() {
+      reconcile(t("note.readingNote"), body.map(blockText).join("\n\n"), bookmarkNote, function() {
         body.forEach(function(n) { n.remove(); });
         insertAfter(heading, make(readingNoteHtml(bookmarkNote)));
       });
     } else {
-      res.completed.push({ what: "Note de lecture", after: bookmarkNote });
-      var fresh = make("<h3>Note de lecture</h3>" + readingNoteHtml(bookmarkNote) + "<hr/>");
+      res.completed.push({ what: t("note.readingNote"), after: bookmarkNote });
+      var fresh = make("<h3>" + esc(t("note.readingNote")) + "</h3>" + readingNoteHtml(bookmarkNote) + "<hr/>");
       var header = headerLine(root);
       var at = header && header.nextElementSibling && header.nextElementSibling.localName === "hr"
         ? header.nextElementSibling : header;
@@ -279,12 +282,13 @@ function headerLine(root) {
 function stampUpdate(root) {
   var line = headerLine(root);
   if (!line) return;
-  var mark = " · Actualisé le " + new Date().toLocaleDateString("fr-FR");
+  var mark = " · " + t("note.updatedOn") + " " + new Date().toLocaleDateString(t("_dateTag"));
+  var oldMark = new RegExp("\\s*·\\s*(?:" + allT("note.updatedOn").map(escRe).join("|") + ") [\\d\\/.]+\\s*$");
   // L'éditeur de Zotero peut avoir enveloppé la ligne dans un <span>
   var last = line;
   while (last.lastChild && last.localName !== "a") last = last.lastChild;
   if (last.nodeType === 3) {
-    last.data = last.data.replace(/\s*·\s*Actualisé le [\d\/.]+\s*$/, "") + mark;
+    last.data = last.data.replace(oldMark, "") + mark;
   } else {
     line.append(mark);
   }
