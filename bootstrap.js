@@ -8,7 +8,7 @@ var CTX_ID     = "readeck-import-ctx";
 var CTX_SEP_ID = "readeck-import-ctx-sep";
 
 // Chargés dans le même scope que ce fichier
-var PLUGIN_FILES = ["match.js", "note.js", "scan.js"];
+var PLUGIN_FILES = ["i18n.js", "match.js", "note.js", "scan.js"];
 
 // ── Lifecycle ─────────────────────────────────────────────────────────────────
 
@@ -69,23 +69,23 @@ function addToWindow(win) {
 
     var mi = doc.createXULElement("menuitem");
     mi.id = TOOLS_ID;
-    mi.setAttribute("label", "Importer annotations Readeck\u2026");
+    mi.setAttribute("label", t("menu.import"));
     mi.addEventListener("command", function() {
       importAnnotations(win).catch(function(e) {
-        Services.prompt.alert(win, "Readeck2Zotero", "Erreur : " + e.message);
+        zalert(win, t("err.prefix", { msg: e.message }));
       });
     });
     toolsPopup.appendChild(mi);
 
     var miScan = doc.createXULElement("menuitem");
     miScan.id = TOOLS_ID + "-scan";
-    miScan.setAttribute("label", "Scanner la biblioth\u00e8que avec Readeck\u2026");
+    miScan.setAttribute("label", t("menu.scan"));
     miScan.addEventListener("command", function() { openScanWindow(win); });
     toolsPopup.appendChild(miScan);
 
     var miCfg = doc.createXULElement("menuitem");
     miCfg.id = TOOLS_ID + "-cfg";
-    miCfg.setAttribute("label", "Configurer Readeck\u2026");
+    miCfg.setAttribute("label", t("menu.config"));
     miCfg.addEventListener("command", function() { openConfigDialog(win); });
     toolsPopup.appendChild(miCfg);
   }
@@ -99,7 +99,7 @@ function addToWindow(win) {
     btn.id = TOOLS_ID + "-btn";
     btn.setAttribute("class", "zotero-tb-button");
     btn.setAttribute("tabindex", "-1");
-    btn.setAttribute("tooltiptext", "Readeck : importer les annotations de l'item s\u00e9lectionn\u00e9, ou scanner la biblioth\u00e8que si rien n'est s\u00e9lectionn\u00e9");
+    btn.setAttribute("tooltiptext", t("toolbar.tooltip"));
     btn.setAttribute("style",
       "margin:2px 4px;padding:2px;width:24px;height:24px;" +
       "list-style-image:url(\"data:image/svg+xml," + encodeURIComponent(READECK_SVG) + "\");" +
@@ -108,7 +108,7 @@ function addToWindow(win) {
     btn.addEventListener("command", function() {
       if (!win.ZoteroPane.getSelectedItems().length) { openScanWindow(win); return; }
       importAnnotations(win).catch(function(e) {
-        Services.prompt.alert(win, "Readeck2Zotero", "Erreur : " + e.message);
+        zalert(win, t("err.prefix", { msg: e.message }));
       });
     });
     // Avant le spacer : le bouton reste groupé avec les boutons natifs, à gauche de la recherche
@@ -126,13 +126,21 @@ function addToWindow(win) {
 
     var mi2 = doc.createXULElement("menuitem");
     mi2.id = CTX_ID;
-    mi2.setAttribute("label", "Importer annotations Readeck\u2026");
+    mi2.setAttribute("label", t("menu.import"));
     mi2.addEventListener("command", function() {
       importAnnotations(win).catch(function(e) {
-        Services.prompt.alert(win, "Readeck2Zotero", "Erreur : " + e.message);
+        zalert(win, t("err.prefix", { msg: e.message }));
       });
     });
     itemmenu.appendChild(mi2);
+  }
+}
+
+/** Reconstruit menus et bouton, p. ex. après un changement de langue. */
+function refreshWindows() {
+  for (let w of Services.wm.getEnumerator("navigator:browser")) {
+    removeFromWindow(w);
+    addToWindow(w);
   }
 }
 
@@ -170,16 +178,16 @@ function xhrSend(method, url, token, body) {
       if (xhr.status >= 200 && xhr.status < 300) {
         var data;
         try { data = xhr.responseText || method === "GET" ? JSON.parse(xhr.responseText) : null; }
-        catch(e) { reject(new Error("JSON invalide : " + xhr.responseText.slice(0, 120))); return; }
+        catch(e) { reject(new Error(t("err.json", { text: xhr.responseText.slice(0, 120) }))); return; }
         var total = parseInt(xhr.getResponseHeader("Total-Count"), 10);
         resolve({ data: data, total: isNaN(total) ? null : total });
       } else {
         reject(new Error("HTTP " + xhr.status + " — " + xhr.responseText.slice(0, 120)));
       }
     };
-    xhr.onerror = function() { reject(new Error("Erreur réseau")); };
+    xhr.onerror = function() { reject(new Error(t("err.network"))); };
     xhr.timeout = 60000;
-    xhr.ontimeout = function() { reject(new Error("Le serveur Readeck ne répond pas")); };
+    xhr.ontimeout = function() { reject(new Error(t("err.timeout"))); };
     xhr.send(body ? JSON.stringify(body) : null);
   });
 }
@@ -240,13 +248,13 @@ async function setBookmarkLabel(conn, bookmarkId, label, add) {
     await xhrSend("PATCH", url, conn.apiToken, add ? { add_labels: [label] } : { remove_labels: [label] });
   } catch(e) {
     if (/^HTTP 40[13]/.test(e.message)) {
-      throw new Error("Readeck refuse la modification : le token API doit autoriser l'écriture des bookmarks (" + e.message + ")");
+      throw new Error(t("err.writeDenied", { msg: e.message }));
     }
     throw e;
   }
   var bookmark = await xhrGetJson(url + "?_=" + Date.now(), conn.apiToken);
   var labels = bookmark && Array.isArray(bookmark.labels) ? bookmark.labels : [];
-  if (labels.includes(label) !== add) throw new Error("Readeck n'a pas enregistré le changement de tag.");
+  if (labels.includes(label) !== add) throw new Error(t("err.tagNotSaved"));
   return labels;
 }
 
@@ -313,7 +321,7 @@ async function applyImport(item, bookmarkId, content, plan, conn) {
     note.parentID  = item.id;
     note.setNote(buildNote(
       content.annotations,
-      item.getField("title") || "Sans titre",
+      item.getField("title") || t("untitled"),
       conn.serverUrl + "/bookmarks/" + bookmarkId,
       content.bookmarkNote
     ));
@@ -358,7 +366,7 @@ async function importAnnotations(win) {
 
   var zoteroItem = Zotero.getActiveZoteroPane().getSelectedItems()[0];
   if (!zoteroItem || !zoteroItem.isRegularItem()) {
-    zalert(win, "Sélectionne un item Zotero avant d'importer.");
+    zalert(win, t("import.selectItem"));
     return;
   }
 
@@ -381,11 +389,11 @@ async function importAnnotations(win) {
     }
 
     if (!bookmarkId) {
-      var hint = title ? "Aucun bookmark trouvé pour :\n" + title + "\n\n" : "";
-      var input = zprompt(win, hint + "Colle l'URL ou l'ID du bookmark Readeck :", "");
+      var hint = title ? t("import.notFound", { title: title }) : "";
+      var input = zprompt(win, hint + t("import.askId"), "");
       if (!input) return;
       bookmarkId = extractId(input);
-      if (!bookmarkId) { zalert(win, "Format non reconnu."); return; }
+      if (!bookmarkId) { zalert(win, t("import.badFormat")); return; }
     }
 
     setReadeckIdInExtra(zoteroItem, bookmarkId);
@@ -397,12 +405,12 @@ async function importAnnotations(win) {
   try {
     content = await fetchBookmarkContent(conn, bookmarkId);
   } catch(e) {
-    zalert(win, "Erreur lors de la récupération des annotations :\n" + e.message);
+    zalert(win, t("import.fetchError", { msg: e.message }));
     return;
   }
 
   if (!content.annotations.length && !content.bookmarkNote) {
-    zalert(win, "Aucune annotation ni note trouvée pour ce bookmark (" + bookmarkId + ").");
+    zalert(win, t("import.nothing", { id: bookmarkId }));
     return;
   }
 
@@ -411,32 +419,31 @@ async function importAnnotations(win) {
 
   if (plan.note && plan.update.differing.length) {
     var replace = Services.prompt.confirm(win, "Readeck2Zotero",
-      plan.update.differing.length + " passage(s) de la note Zotero diffèrent de Readeck :\n\n" +
+      tn("import.differHead", plan.update.differing.length) + "\n\n" +
       plan.update.differing.slice(0, 5).map(function(d) {
-        return "• " + d.what + "\n   Zotero : " + incipit(d.before, 90) + "\n   Readeck : " + incipit(d.after, 90);
+        return "• " + d.what + "\n   " + t("diff.zotero", { text: incipit(d.before, 90) }) +
+          "\n   " + t("diff.readeck", { text: incipit(d.after, 90) });
       }).join("\n") +
-      "\n\nLes remplacer par la version de Readeck ?\n(Annuler les conserve ; les ajouts sont importés dans tous les cas.)");
+      "\n\n" + tn("import.differFoot", plan.update.differing.length));
     if (replace) plan = await planImport(zoteroItem, bookmarkId, content, true);
   }
 
   await applyImport(zoteroItem, bookmarkId, content, plan, conn);
 
   if (!plan.note) {
-    zalert(win, content.annotations.length + " annotation(s)" +
-      (content.bookmarkNote ? " et la note de lecture" : "") +
-      " importée(s) depuis Readeck.");
+    zalert(win, t("import.created", { what: summarizeContent(content.annotations.length, !!content.bookmarkNote) }));
   } else if (plan.update.changed) {
-    zalert(win, "Note existante actualisée : " + describeUpdate(plan.update, replace) + ".");
+    zalert(win, t("import.updated", { what: describeUpdate(plan.update, replace) }));
   } else {
-    zalert(win, "La note Zotero est déjà à jour.");
+    zalert(win, t("import.upToDate"));
   }
 }
 
 function describeUpdate(update, replaced) {
   var parts = [];
-  if (update.added.length) parts.push(update.added.length + " annotation(s) ajoutée(s)");
-  if (update.completed.length) parts.push(update.completed.length + " commentaire(s) ou note(s) complété(s)");
-  if (replaced && update.differing.length) parts.push(update.differing.length + " passage(s) remplacé(s)");
+  if (update.added.length) parts.push(tn("upd.added", update.added.length));
+  if (update.completed.length) parts.push(tn("upd.completed", update.completed.length));
+  if (replaced && update.differing.length) parts.push(tn("upd.replaced", update.differing.length));
   return parts.join(", ");
 }
 
@@ -447,26 +454,38 @@ var READECK_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"
 // ── Dialogue de configuration ─────────────────────────────────────────────────
 
 function openConfigDialog(win) {
+  // Langue d'abord : les invites suivantes s'affichent déjà dans la langue choisie
+  var langs = ["auto", "fr", "en", "de"];
+  var currentLang = Zotero.Prefs.get(PREF_LOCALE, true) || "auto";
+  var langSel = { value: Math.max(0, langs.indexOf(currentLang)) };
+  if (Services.prompt.select(win, t("config.title"), t("config.language"),
+      [t("lang.auto"), "Français", "English", "Deutsch"], langSel)) {
+    if (langs[langSel.value] !== currentLang) {
+      Zotero.Prefs.set(PREF_LOCALE, langs[langSel.value], true);
+      refreshWindows();
+    }
+  }
+
   var currentUrl   = Zotero.Prefs.get(PREF_URL, true) || "";
   var currentToken = Zotero.Prefs.get(PREF_TOKEN, true) || "";
 
   var urlRes = { value: currentUrl };
-  var ok = Services.prompt.prompt(win, "Readeck Import — Configuration",
-    "URL du serveur Readeck :", urlRes, null, {});
+  var ok = Services.prompt.prompt(win, t("config.title"),
+    t("config.url"), urlRes, null, {});
   if (!ok) return false;
   var newUrl = urlRes.value.trim().replace(/\/$/, "");
   if (!newUrl) return false;
 
   var tokenRes = { value: currentToken };
-  var ok2 = Services.prompt.prompt(win, "Readeck Import — Configuration",
-    "Token API :", tokenRes, null, {});
+  var ok2 = Services.prompt.prompt(win, t("config.title"),
+    t("config.token"), tokenRes, null, {});
   if (!ok2) return false;
   var newToken = tokenRes.value.trim();
   if (!newToken) return false;
 
   Zotero.Prefs.set(PREF_URL,   newUrl,   true);
   Zotero.Prefs.set(PREF_TOKEN, newToken, true);
-  Services.prompt.alert(win, "Readeck2Zotero", "Configuration sauvegardée ✓");
+  zalert(win, t("config.saved"));
   return true;
 }
 

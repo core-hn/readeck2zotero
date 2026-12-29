@@ -4,22 +4,16 @@
 
 var scanWindow = null;
 
-var MATCH_LABELS = {
-  id:      "Déjà lié",
-  url:     "Même URL",
-  doi:     "Même DOI",
-  title:   "Même titre",
-  partial: "Titre proche"
-};
+// Libellés de correspondance : voir i18n.js (clés match.*)
 
 // Ordre des onglets. « actionable » : lignes que l'on peut cocher.
 var SCAN_STATES = [
-  { id: "new",      label: "À importer",     actionable: true },
-  { id: "update",   label: "À actualiser",   actionable: true },
-  { id: "uptodate", label: "À jour" },
-  { id: "empty",    label: "Sans annotation" },
-  { id: "error",    label: "Erreurs" },
-  { id: "recommend", label: "Recommandations" }   // bookmarks absents de Zotero
+  { id: "new",      labelKey: "state.new",     actionable: true },
+  { id: "update",   labelKey: "state.update",   actionable: true },
+  { id: "uptodate", labelKey: "state.uptodate" },
+  { id: "empty",    labelKey: "state.empty" },
+  { id: "error",    labelKey: "state.error" },
+  { id: "recommend", labelKey: "state.recommend" }   // bookmarks absents de Zotero
 ];
 
 // Recommandations affichées d'un coup ; la suite vient à la demande
@@ -37,12 +31,12 @@ var STATUS_ICONS = {
 function bookmarkStatuses(bookmark) {
   var statuses = [], progress = bookmark.read_progress;
   if (typeof progress === "number") {
-    if (progress >= 100) statuses.push({ id: "read", icon: "check", label: "Lu" });
-    else if (progress > 0) statuses.push({ id: "reading", icon: "circle", label: "En cours, " + progress + " %", progress: progress });
-    else statuses.push({ id: "unread", icon: "circle", label: "Non lu" });
+    if (progress >= 100) statuses.push({ id: "read", icon: "check", label: t("status.read") });
+    else if (progress > 0) statuses.push({ id: "reading", icon: "circle", label: t("status.reading", { n: progress }), progress: progress });
+    else statuses.push({ id: "unread", icon: "circle", label: t("status.unread") });
   }
-  if (bookmark.is_marked) statuses.push({ id: "favorite", icon: "heart", label: "Favori" });
-  if (bookmark.is_archived) statuses.push({ id: "archived", icon: "archive", label: "Archivé" });
+  if (bookmark.is_marked) statuses.push({ id: "favorite", icon: "heart", label: t("status.favorite") });
+  if (bookmark.is_archived) statuses.push({ id: "archived", icon: "archive", label: t("status.archived") });
   return statuses;
 }
 
@@ -91,14 +85,14 @@ function listScopes(mainWin) {
     if (!lib.editable || (lib.libraryType !== "user" && lib.libraryType !== "group")) return;
     scopes.push({
       id: "lib-" + lib.libraryID,
-      label: "Bibliothèque : " + lib.name,
+      label: t("scope.library", { name: lib.name }),
       getItems: function() { return Zotero.Items.getAll(lib.libraryID, true, false); }
     });
   });
   collections.forEach(function(col) {
     scopes.push({
       id: "col-" + col.id,
-      label: "Collection : " + col.name + " (sous-collections comprises)",
+      label: t("scope.collection", { name: col.name }),
       getItems: function() {
         var ids = col.getDescendents(false, "item").map(function(d) { return d.id; });
         return Zotero.Items.getAsync(Array.from(new Set(ids)));
@@ -108,7 +102,7 @@ function listScopes(mainWin) {
   if (selected.length) {
     scopes.push({
       id: "sel",
-      label: "Sélection : " + selected.length + " item(s)",
+      label: tn("scope.selection", selected.length),
       getItems: async function() { return selected; }
     });
   }
@@ -136,7 +130,7 @@ async function matchLibrary(items, bookmarks, checkpoint) {
     if (!match) continue;
     if (!match.bookmarks.length) {
       rows.push({ item: items[i], match: match, bookmark: null, sure: false, state: "error",
-        error: "Le bookmark lié à cet item n'existe plus dans Readeck, et aucun autre ne lui correspond." });
+        error: t("row.orphan") });
     }
     match.bookmarks.forEach(function(b) {
       rows.push({ item: items[i], match: match, bookmark: b, sure: match.sure });
@@ -348,7 +342,7 @@ class Dropdown {
   renderText() {
     var current = this.options.find(o => o[0] === this._value);
     this.textEl.textContent = current ? current[1] : "";
-    this.button.setAttribute("aria-label", this.label + " : " + this.textEl.textContent);
+    this.button.setAttribute("aria-label", this.label + t("colon") + this.textEl.textContent);
   }
 
   isOpen() { return !this.list.hidden; }
@@ -457,18 +451,18 @@ class ScanView {
 
   build() {
     var { doc } = this;
-    doc.title = "Readeck2Zotero — Scanner la bibliothèque";
-    doc.documentElement.setAttribute("lang", "fr");
+    doc.title = t("scan.title");
+    doc.documentElement.setAttribute("lang", currentLocale());
     doc.head.append(this.h("style", { text: SCAN_CSS }));
 
-    this.scopeDd  = new Dropdown(this, "Que scanner ?");
+    this.scopeDd  = new Dropdown(this, t("scan.what"));
     this.scanBtn  = this.h("button", { class: "primary", onclick: () => this.task ? this.stop() : this.scan() });
     this.statusEl = this.h("div", { id: "status", role: "status", "aria-live": "polite" });
-    this.barEl    = this.h("progress", { max: "1", value: "0", hidden: true, "aria-label": "Progression" });
+    this.barEl    = this.h("progress", { max: "1", value: "0", hidden: true, "aria-label": t("scan.progress") });
     this.tabsEl   = this.h("div", { id: "tabs" });
     this.listEl   = this.h("main");
     this.allBtn   = this.h("button", { onclick: () => this.toggleAll() });
-    this.undoBtn  = this.h("button", { text: "Annuler le dernier import", onclick: () => this.undo() });
+    this.undoBtn  = this.h("button", { text: t("btn.undoImport"), onclick: () => this.undo() });
     this.applyBtn = this.h("button", { class: "primary", onclick: () => this.apply() });
 
     doc.body.append(
@@ -514,7 +508,7 @@ class ScanView {
     } catch(e) {
       if (!task.cancelled) {
         Zotero.logError(e);
-        this.setStatus("Erreur : " + e.message, true);
+        this.setStatus(t("err.prefix", { msg: e.message }), true);
       }
     }
     this.task = null;
@@ -537,10 +531,10 @@ class ScanView {
 
       var scope = this.scopes.find(s => s.id === this.scopeDd.value);
       try {
-        this.setProgress("Lecture des bookmarks Readeck…");
+        this.setProgress(t("prog.bookmarksStart"));
         var fetched = await fetchAllBookmarks(this.conn, (n, total) => {
           check();
-          this.setProgress("Lecture des bookmarks Readeck : " + n + (total ? " / " + total : ""), n, total);
+          this.setProgress(t("prog.bookmarks", { n: n }) + (total ? " / " + total : ""), n, total);
         });
 
         await this.loadKnownTags(fetched.bookmarks);
@@ -549,13 +543,13 @@ class ScanView {
         await Zotero.Items.loadDataTypes(items, ["itemData", "creators", "childItems"]);
         var match = (list, text) => matchLibrary(list, fetched.bookmarks, async i => {
           check();
-          this.setProgress(text + " : " + i + " / " + list.length + " items", i, list.length);
+          this.setProgress(t("prog.items", { text: text, i: i, total: list.length }), i, list.length);
           await Zotero.Promise.delay(0);
         });
-        var rows = await match(items, "Rapprochement");
+        var rows = await match(items, t("prog.matching"));
 
         // « Absent de Zotero » se juge sur toutes les bibliothèques, même si le scan ne porte que sur une partie
-        var others = await match(await listOtherItems(this.scopes, items), "Recherche des bookmarks absents de Zotero");
+        var others = await match(await listOtherItems(this.scopes, items), t("prog.others"));
         this.recs = listRecommendations(fetched.bookmarks, rows.concat(others));
 
         // Un même bookmark peut correspondre à plusieurs items : une seule requête
@@ -580,11 +574,11 @@ class ScanView {
           }
           check();
           this.rows.push(row);
-          this.setProgress("Lecture des annotations : " + (++done) + " / " + rows.length, done, rows.length);
+          this.setProgress(t("prog.annotations", { done: ++done, total: rows.length }), done, rows.length);
         });
       } catch(e) {
         if (!task.cancelled) throw e;
-        this.setStatus("Scan interrompu : résultats partiels.", true);
+        this.setStatus(t("scan.partial"), true);
         return;
       } finally {
         this.sortRows();
@@ -593,9 +587,9 @@ class ScanView {
 
       var missing = fetched.total !== null && fetched.bookmarks.length < fetched.total;
       this.setStatus(
-        items.length + " items comparés à " + fetched.bookmarks.length + " bookmarks : " +
-        new Set(this.rows.filter(r => r.bookmark).map(r => r.item.id)).size + " ont une correspondance." +
-        (missing ? " Attention : Readeck annonce " + fetched.total + " bookmarks, la liste reçue est incomplète." : ""),
+        t("scan.summary", { items: items.length, bookmarks: fetched.bookmarks.length,
+          matched: new Set(this.rows.filter(r => r.bookmark).map(r => r.item.id)).size }) +
+        (missing ? t("scan.incomplete", { total: fetched.total }) : ""),
         missing
       );
     });
@@ -622,13 +616,13 @@ class ScanView {
       var rows = this.selectedRows(), records = [], failed = 0, done = 0;
       for (var row of rows) {
         if (task.cancelled) break;
-        this.setProgress("Import : " + done + " / " + rows.length, done, rows.length);
+        this.setProgress(t("prog.import", { done: done, total: rows.length }), done, rows.length);
         try {
           // La note a pu changer depuis le scan : on recalcule avant d'écrire
           var plan = await planImport(row.item, row.bookmark.id, row.content, row.replace);
           var seen = row.plan.update ? row.plan.update.differing.length : 0;
           if (row.replace && plan.update && plan.update.differing.length > seen) {
-            throw new Error("La note a été modifiée depuis le scan : relance-le avant de remplacer.");
+            throw new Error(t("err.noteChanged"));
           }
           records.push(await applyImport(row.item, row.bookmark.id, row.content, plan, this.conn));
           await evaluateRow(row, row.content);
@@ -646,9 +640,9 @@ class ScanView {
         done++;
       }
       if (records.length) this.lastImport = records;
-      this.setStatus(records.length + " item(s) importé(s) ou actualisé(s)" +
-        (failed ? ", " + failed + " en erreur" : "") +
-        (task.cancelled ? ". Import interrompu avant la fin" : "") + ".", failed > 0 || task.cancelled);
+      this.setStatus(tn("import.summary", records.length) +
+        (failed ? t("import.failed", { n: failed }) : "") +
+        (task.cancelled ? t("import.interrupted") : "") + ".", failed > 0 || task.cancelled);
     });
   }
 
@@ -657,7 +651,7 @@ class ScanView {
       var records = this.lastImport, kept = 0;
       this.lastImport = [];
       for (var i = records.length - 1; i >= 0; i--) {
-        this.setProgress("Annulation…", records.length - i, records.length);
+        this.setProgress(t("prog.undo"), records.length - i, records.length);
         if (!await undoImport(records[i])) kept++;
       }
       var ids = new Set(records.map(r => r.itemID));
@@ -667,8 +661,8 @@ class ScanView {
         await evaluateRow(row, row.content);
         row.checked = false;
       }
-      this.setStatus((records.length - kept) + " import(s) annulé(s)." +
-        (kept ? " " + kept + " note(s) modifiée(s) entre-temps ont été laissées telles quelles." : ""), kept > 0);
+      this.setStatus(tn("undo.done", records.length - kept) +
+        (kept ? tn("undo.kept", kept) : ""), kept > 0);
     });
   }
 
@@ -697,11 +691,11 @@ class ScanView {
   render() {
     var busy = this.task && !this.task.quiet;
     this.scanBtn.disabled = !!this.task && (this.task.quiet || this.task.cancelled);
-    this.scanBtn.textContent = busy ? "Arrêter" : (this.hasResults() ? "Scanner à nouveau" : "Scanner");
+    this.scanBtn.textContent = busy ? t("btn.stop") : (this.hasResults() ? t("btn.rescan") : t("btn.scan"));
     this.scopeDd.disabled = !!this.task;
     this.tabsEl.hidden = !this.hasResults();
     this.tabsEl.replaceChildren(...SCAN_STATES.map(s => this.h("button", {
-      text: s.label + " (" + this.count(s.id) + ")",
+      text: t(s.labelKey) + " (" + this.count(s.id) + ")",
       "aria-pressed": String(s.id === this.tab),
       onclick: () => { this.tab = s.id; this.render(); }
     })));
@@ -714,13 +708,13 @@ class ScanView {
     var n = this.selectedRows().length, visible = this.visibleRows();
     var elsewhere = this.selectedRows().some(r => r.state !== this.tab);
     this.applyBtn.textContent = n
-      ? "Importer " + n + " item(s)" + (elsewhere ? ", tous onglets confondus" : "")
-      : "Importer";
+      ? tn("btn.importN", n) + (elsewhere ? t("btn.allTabs") : "")
+      : t("btn.import");
     this.applyBtn.disabled = !n || !!this.task;
     this.applyBtn.hidden = this.tab === "recommend";   // rien à importer ici
     this.allBtn.hidden = !visible.length;
-    this.allBtn.textContent = visible.some(r => r.checked) ? "Tout décocher"
-      : this.isActionable() ? "Cocher les correspondances sûres" : "Tout cocher";
+    this.allBtn.textContent = visible.some(r => r.checked) ? t("btn.uncheckAll")
+      : this.isActionable() ? t("btn.checkSure") : t("btn.checkAll");
     this.allBtn.disabled = !!this.task;
     this.renderTagBar();
     this.undoBtn.hidden = !this.lastImport.length;
@@ -767,9 +761,8 @@ class ScanView {
     }
     if (!rows.length) {
       this.listEl.replaceChildren(this.h("p", { class: "blank", text: this.hasResults()
-        ? "Rien dans cette catégorie."
-        : "Le scan compare les items Zotero aux bookmarks Readeck (identifiant déjà lié, URL, DOI, puis titre) " +
-          "et liste les annotations à importer ou à actualiser. Rien n'est modifié avant de cliquer sur Importer." }));
+        ? t("blank.empty")
+        : t("blank.intro") }));
       return;
     }
     this.listEl.replaceChildren(...rows.map(r => this.renderRow(r)));
@@ -779,7 +772,7 @@ class ScanView {
     var { item, bookmark } = row;
     var uid = this.rows.indexOf(row);
     var actionable = this.isActionable();
-    var title = item.getDisplayTitle() || "Sans titre";
+    var title = item.getDisplayTitle() || t("untitled");
     var meta = [item.getField("firstCreator"), (item.getField("year") || "")].filter(Boolean).join(", ");
     var differing = row.plan && row.plan.update ? row.plan.update.differing.length : 0;
     var changed = row.plan && row.plan.update ? row.plan.update.changed : row.state === "new";
@@ -787,10 +780,10 @@ class ScanView {
     var body = this.h("div", null,
       this.h("div", { class: "title", text: title }),
       this.h("div", { class: "dim", text: meta }),
-      bookmark && this.h("div", { class: "dim", text: "Readeck : " + (bookmark.title || bookmark.url || bookmark.id) +
+      bookmark && this.h("div", { class: "dim", text: t("row.readeck", { title: bookmark.title || bookmark.url || bookmark.id }) +
         (bookmark.site_name ? " (" + bookmark.site_name + ")" : "") }),
       row.match.brokenLink && bookmark && this.h("div", { class: "err",
-        text: "L'ancien identifiant Readeck de cet item n'existe plus ; importer le remplacera." }),
+        text: t("row.brokenLink") }),
       row.error && this.h("div", { class: "err", text: row.error }),
       actionable && differing ? this.h("label", { class: "replace" },
         this.h("input", { type: "checkbox", id: "rep-" + uid, checked: row.replace, onchange: e => {
@@ -798,28 +791,28 @@ class ScanView {
           if (row.replace) this.setChecked(row, true);
           else this.renderKeepingScroll();
         } }),
-        (changed ? "Remplacer aussi " : "Remplacer ") + differing + " passage(s) qui diffèrent dans Zotero") : null,
+        tn(changed ? "replace.also" : "replace.only", differing)) : null,
       this.renderTags(row),
       this.h("div", { class: "actions" },
         actionable && this.h("button", { class: "link", id: "det-" + uid, "aria-expanded": String(!!row.open),
-          text: row.open ? "Masquer le détail" : "Voir le détail",
+          text: row.open ? t("detail.hide") : t("detail.show"),
           onclick: () => { row.open = !row.open; this.renderKeepingScroll(); } }),
-        this.h("button", { class: "link", text: "Afficher dans Zotero", onclick: () => {
+        this.h("button", { class: "link", text: t("action.showZotero"), onclick: () => {
           this.mainWin.ZoteroPane.selectItem(item.id);
           this.mainWin.focus();
         } }),
-        bookmark && this.h("button", { class: "link", text: "Ouvrir dans Readeck", onclick: () => {
+        bookmark && this.h("button", { class: "link", text: t("action.openReadeck"), onclick: () => {
           Zotero.launchURL(this.conn.serverUrl + "/bookmarks/" + bookmark.id);
         } }))
     );
 
     return this.h("div", { class: "row" },
-      this.h("input", { type: "checkbox", id: "chk-" + uid, checked: !!row.checked, "aria-label": "Sélectionner : " + title,
+      this.h("input", { type: "checkbox", id: "chk-" + uid, checked: !!row.checked, "aria-label": t("aria.select", { title: title }),
         onchange: e => this.setChecked(row, e.target.checked) }),
       body,
       this.h("div", { class: "right" },
         this.h("div", null, this.h("span", { class: "badge" + (row.sure ? "" : " warn"),
-          text: MATCH_LABELS[row.match.kind] + (row.sure ? "" : ", à vérifier") })),
+          text: t("match." + row.match.kind) + (row.sure ? "" : t("match.unsure")) })),
         this.renderStatuses(row),
         this.h("div", { class: "dim", text: this.summary(row) })),
       actionable && row.open ? this.renderDetails(row) : null
@@ -840,17 +833,19 @@ class ScanView {
 
     this.favoriteEl = this.h("input", { type: "checkbox", id: "filter-favorite", checked: f.favorite,
       onchange: e => { f.favorite = e.target.checked; changed(); } });
-    this.tagFilterDd = select("tag", "Filtrer par tag Readeck", [["", "Tous les tags"]]);
+    this.tagFilterDd = select("tag", t("filter.tag"), [["", t("filter.tag.all")]]);
     this.filterCountEl = this.h("span", { class: "dim" });
     this.filterBar = this.h("div", { id: "filters" },
-      this.h("p", { class: "dim", text: "Bookmarks Readeck absents de Zotero. Ouvre la page, ajoute-la avec le connecteur Zotero, " +
-        "puis relance le scan pour importer ses annotations." }),
-      this.h("label", null, this.favoriteEl, "Favoris seulement"),
-      select("read", "Filtrer par état de lecture", [["", "Lus et non lus"], ["unread", "Non lus"], ["reading", "En cours"], ["read", "Lus"]]).el,
-      select("archived", "Filtrer les archivés", [["", "Archivés ou non"], ["no", "Non archivés"], ["yes", "Archivés"]]).el,
-      select("noted", "Filtrer par annotations", [["", "Annotés ou non"], ["yes", "Avec annotations"], ["no", "Sans annotation"]]).el,
+      this.h("p", { class: "dim", text: t("filter.intro") }),
+      this.h("label", null, this.favoriteEl, t("filter.favorites")),
+      select("read", t("filter.read"), [["", t("filter.read.all")], ["unread", t("filter.read.unread")],
+        ["reading", t("filter.read.reading")], ["read", t("filter.read.read")]]).el,
+      select("archived", t("filter.archived"), [["", t("filter.archived.all")], ["no", t("filter.archived.no")],
+        ["yes", t("filter.archived.yes")]]).el,
+      select("noted", t("filter.noted"), [["", t("filter.noted.all")], ["yes", t("filter.noted.yes")],
+        ["no", t("filter.noted.no")]]).el,
       this.tagFilterDd.el,
-      this.h("input", { type: "search", placeholder: "Titre, auteur, site…", "aria-label": "Rechercher dans les recommandations",
+      this.h("input", { type: "search", placeholder: t("filter.search"), "aria-label": t("filter.searchLabel"),
         oninput: e => { f.text = e.target.value; changed(); } }),
       this.filterCountEl);
     return this.filterBar;
@@ -863,16 +858,16 @@ class ScanView {
     var counts = new Map();
     this.recs.forEach(r => (r.bookmark.labels || []).forEach(l => counts.set(l, (counts.get(l) || 0) + 1)));
     if (!counts.has(this.filters.tag)) this.filters.tag = "";
-    this.tagFilterDd.setOptions([["", "Tous les tags"]].concat(Array.from(counts.keys()).sort((a, b) => a.localeCompare(b))
+    this.tagFilterDd.setOptions([["", t("filter.tag.all")]].concat(Array.from(counts.keys()).sort((a, b) => a.localeCompare(b))
       .map(l => [l, l + " (" + counts.get(l) + ")"])));
     this.tagFilterDd.value = this.filters.tag;
 
-    var text = this.count("recommend") + " sur " + this.recs.length;
+    var text = t("filter.count", { shown: this.count("recommend"), total: this.recs.length });
     if (this.filters.noted) {
       var all = this.filteredRecs(), waiting = all.filter(r => this.isCounting(r)).length;
       var failed = all.filter(r => r.annotationCount === null).length;
-      if (waiting) text += ", comptage des annotations : " + (all.length - waiting) + " / " + all.length;
-      if (failed) text += ", " + failed + " au nombre d'annotations indisponible";
+      if (waiting) text += t("filter.counting", { done: all.length - waiting, total: all.length });
+      if (failed) text += t("filter.countFailed", { n: failed });
     }
     this.filterCountEl.textContent = text;
   }
@@ -883,16 +878,16 @@ class ScanView {
     if (!recs.length) {
       var waiting = this.filters.noted && this.filteredRecs().some(r => this.isCounting(r));
       this.listEl.replaceChildren(this.h("div", { class: "blank" },
-        this.h("p", { text: waiting ? "Comptage des annotations en cours…"
-          : "Aucun bookmark absent de Zotero ne correspond à ces filtres." }),
-        this.filters.favorite ? this.h("button", { text: "Inclure les bookmarks non favoris",
+        this.h("p", { text: waiting ? t("rec.counting")
+          : t("rec.none") }),
+        this.filters.favorite ? this.h("button", { text: t("rec.includeNonFav"),
           onclick: () => { this.favoriteEl.checked = this.filters.favorite = false; this.render(); } }) : null));
       return;
     }
     this.listEl.replaceChildren(...shown.map(r => this.renderRecommendation(r)));
     if (recs.length > this.recLimit) {
       this.listEl.append(this.h("div", { class: "more" }, this.h("button", {
-        text: "Afficher la suite (" + (recs.length - this.recLimit) + ")",
+        text: t("rec.more", { n: recs.length - this.recLimit }),
         onclick: () => { this.recLimit += RECOMMEND_PAGE; this.renderKeepingScroll(); } })));
     }
   }
@@ -937,15 +932,15 @@ class ScanView {
 
   countLabel(rec) {
     var n = rec.annotationCount;
-    if (this.isCounting(rec)) return "Annotations : …";
-    if (n === null) return "Nombre d'annotations indisponible";
-    return n === 0 ? "Aucune annotation" : n + (n > 1 ? " annotations" : " annotation");
+    if (this.isCounting(rec)) return t("count.pending");
+    if (n === null) return t("count.unavailable");
+    return n === 0 ? t("count.zero") : tn("sum.annotations", n);
   }
 
   renderRecommendation(rec) {
     var b = rec.bookmark, title = b.title || b.url || b.id;
     return this.h("div", { class: "row" },
-      this.h("input", { type: "checkbox", id: "rec-" + b.id, checked: rec.checked, "aria-label": "Sélectionner : " + title,
+      this.h("input", { type: "checkbox", id: "rec-" + b.id, checked: rec.checked, "aria-label": t("aria.select", { title: title }),
         onchange: e => this.setChecked(rec, e.target.checked) }),
       this.h("div", null,
         this.h("div", { class: "title", text: title }),
@@ -954,16 +949,16 @@ class ScanView {
         this.h("div", { class: "dim", id: "count-" + b.id, text: this.countLabel(rec) }),
         this.renderTags(rec),
         this.h("div", { class: "actions" },
-          /^https?:/i.test(b.url || "") && this.h("button", { class: "link", text: "Ouvrir la page",
+          /^https?:/i.test(b.url || "") && this.h("button", { class: "link", text: t("rec.openPage"),
             onclick: () => Zotero.launchURL(b.url) }),
-          this.h("button", { class: "link", text: "Ouvrir dans Readeck",
+          this.h("button", { class: "link", text: t("action.openReadeck"),
             onclick: () => Zotero.launchURL(this.conn.serverUrl + "/bookmarks/" + b.id) }),
-          rec.maybe && this.h("button", { class: "link", text: "Afficher l'item proche dans Zotero", onclick: () => {
+          rec.maybe && this.h("button", { class: "link", text: t("rec.showClose"), onclick: () => {
             this.mainWin.ZoteroPane.selectItem(rec.maybe.id);
             this.mainWin.focus();
           } }))),
       this.h("div", { class: "right" },
-        rec.maybe && this.h("div", null, this.h("span", { class: "badge warn", text: "Peut-être déjà dans Zotero" })),
+        rec.maybe && this.h("div", null, this.h("span", { class: "badge warn", text: t("rec.maybe") })),
         this.renderStatuses(rec)));
   }
 
@@ -1000,13 +995,13 @@ class ScanView {
     if (!row.bookmark) return null;
     var labels = row.bookmark.labels || [];
     return labels.length ? this.h("div", { class: "tags" }, labels.map(l => this.h("span", { class: "tag" }, l,
-      this.h("button", { text: "×", "aria-label": "Retirer le tag " + l, title: "Retirer ce tag dans Readeck",
+      this.h("button", { text: "×", "aria-label": t("tag.remove", { name: l }), title: t("tag.removeTitle"),
         onclick: () => this.removeTag(row.bookmark, l) })))) : null;
   }
 
   buildTagBar() {
-    this.tagInput = this.h("input", { type: "text", id: "tag-input", placeholder: "Tag à ajouter dans Readeck…", autocomplete: "off",
-      role: "combobox", "aria-label": "Tag à ajouter dans Readeck aux lignes cochées", "aria-controls": "tag-list", "aria-expanded": "false",
+    this.tagInput = this.h("input", { type: "text", id: "tag-input", placeholder: t("tag.placeholder"), autocomplete: "off",
+      role: "combobox", "aria-label": t("tag.inputLabel"), "aria-controls": "tag-list", "aria-expanded": "false",
       oninput: () => { this.suggestTags(); this.renderTagBar(); },
       onkeydown: e => this.onTagKey(e),
       onblur: () => this.closeTagList() });
@@ -1027,11 +1022,11 @@ class ScanView {
   renderTagBar() {
     var n = this.taggableBookmarks().length;
     this.tagBar.hidden = !this.hasResults() || !!(this.task && !this.task.quiet);
-    this.tagBtn.textContent = n ? "Taguer " + n + " bookmark(s) coché(s) ici" : "Coche des lignes à taguer";
+    this.tagBtn.textContent = n ? tn("tag.btn", n) : t("tag.btnNone");
     this.tagBtn.disabled = !n || !this.tagInput.value.trim() || !!this.task;
     this.tagUndoBtn.hidden = !this.lastTagged;
     this.tagUndoBtn.disabled = !!this.task;
-    if (this.lastTagged) this.tagUndoBtn.textContent = "Annuler le tag « " + this.lastTagged.name + " »";
+    if (this.lastTagged) this.tagUndoBtn.textContent = t("tag.undo", { name: this.lastTagged.name });
   }
 
   async loadKnownTags(bookmarks) {
@@ -1111,8 +1106,8 @@ class ScanView {
         if (!this.knownTags.some(t => t.name === name)) this.knownTags.push({ name: name, count: result.done.length });
       }
       if (!result.error) this.tagInput.value = "";
-      this.reportTag("Tag « " + name + " » ajouté dans Readeck à " + result.done.length + " bookmark(s)" +
-        (todo.length < bookmarks.length ? " ; " + (bookmarks.length - todo.length) + " l'avai(en)t déjà" : ""), result, todo);
+      this.reportTag(tn("tag.added", result.done.length, { name: name }) +
+        (todo.length < bookmarks.length ? tn("tag.alreadyHad", bookmarks.length - todo.length) : ""), result, todo);
     }, true);
     if (!this.win.closed) this.tagInput.focus();
   }
@@ -1120,7 +1115,7 @@ class ScanView {
   removeTag(bookmark, name) {
     return this.runTask(async () => {
       var result = await this.writeTag([bookmark], name, false);
-      this.reportTag("Tag « " + name + " » retiré de " + result.done.length + " bookmark(s) dans Readeck", result, [bookmark]);
+      this.reportTag(tn("tag.removed", result.done.length, { name: name }), result, [bookmark]);
     }, true);
   }
 
@@ -1131,7 +1126,7 @@ class ScanView {
       var result = await this.writeTag(todo, last.name, false);
       var left = todo.filter(b => !result.done.includes(b));
       this.lastTagged = left.length ? { name: last.name, bookmarks: left } : null;
-      this.reportTag("Tag « " + last.name + " » retiré de " + result.done.length + " bookmark(s) dans Readeck", result, todo);
+      this.reportTag(tn("tag.removed", result.done.length, { name: last.name }), result, todo);
     }, true);
   }
 
@@ -1143,7 +1138,7 @@ class ScanView {
       try {
         b.labels = await setBookmarkLabel(this.conn, b.id, name, add);
         done.push(b);
-        this.setStatus("Tag « " + name + " » : " + done.length + " / " + bookmarks.length);
+        this.setStatus(t("tag.progress", { name: name, done: done.length, total: bookmarks.length }));
       } catch(e) {
         Zotero.logError(e);
         error = error || e;
@@ -1157,41 +1152,39 @@ class ScanView {
 
   reportTag(text, result, todo) {
     this.setStatus(text + "." + (result.error
-      ? " " + (todo.length - result.done.length) + " non traité(s) : " + result.error.message : ""), !!result.error);
+      ? t("tag.unprocessed", { n: todo.length - result.done.length, msg: result.error.message }) : ""), !!result.error);
   }
 
   summary(row) {
     if (row.state === "new") {
-      return [row.content.annotations.length && row.content.annotations.length + " annotation(s)",
-        row.content.bookmarkNote && "note de lecture"].filter(Boolean).join(" + ");
+      return summarizeContent(row.content.annotations.length, !!row.content.bookmarkNote);
     }
     if (row.state !== "update") return "";
     var u = row.plan.update;
-    return [u.added.length && u.added.length + " à ajouter",
-      u.completed.length && u.completed.length + " à compléter",
-      u.differing.length && u.differing.length + " différent(s)"].filter(Boolean).join(", ");
+    return [u.added.length && t("sum.toAdd", { n: u.added.length }),
+      u.completed.length && t("sum.toComplete", { n: u.completed.length }),
+      u.differing.length && tn("sum.differing", u.differing.length)].filter(Boolean).join(", ");
   }
 
   renderDetails(row) {
     var update = row.plan.update;
     var changes = [];
     var quote = ann => {
-      var q = this.h("div", { class: "quote", text: ann.text || "(sans texte)" });
+      var q = this.h("div", { class: "quote", text: ann.text || t("detail.noText") });
       q.style.borderLeftColor = colorToDot(ann.color || "yellow");
       return this.h("div", { class: "change" }, q, ann.note ? this.h("div", { text: "→ " + ann.note }) : null);
     };
     if (!update) {
-      if (row.content.bookmarkNote) changes.push(this.change("Note de lecture", row.content.bookmarkNote));
+      if (row.content.bookmarkNote) changes.push(this.change(t("note.readingNote"), row.content.bookmarkNote));
       changes.push(...row.content.annotations.map(quote));
     } else {
       if (row.plan.noteCount > 1) {
-        changes.push(this.h("div", { class: "change dim", text: row.plan.noteCount +
-          " notes Readeck existent pour cet item : la plus complète sera actualisée, les autres ne changent pas." }));
+        changes.push(this.h("div", { class: "change dim", text: t("detail.multiNotes", { n: row.plan.noteCount }) }));
       }
       changes.push(...update.differing.map(d => this.h("div", { class: "change" },
-        this.h("div", { class: "what", text: d.what + " : versions différentes" }),
-        this.h("div", { text: "Dans Zotero : " + d.before }),
-        this.h("div", { text: "Dans Readeck : " + d.after }))));
+        this.h("div", { class: "what", text: t("detail.differ", { what: d.what }) }),
+        this.h("div", { text: t("detail.inZotero", { text: d.before }) }),
+        this.h("div", { text: t("detail.inReadeck", { text: d.after }) }))));
       changes.push(...update.completed.map(c => this.change(c.what, c.after)));
       changes.push(...update.added.map(quote));
     }
